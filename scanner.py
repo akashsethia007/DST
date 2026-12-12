@@ -32,8 +32,8 @@ MIN_PRICE        = 20          # min price in Rs
 MAX_PRICE        = 50_000      # max price
 HISTORY_YEARS    = 1           # reduced: 1yr of daily history
 INTRADAY_DAYS    = 59          # yfinance caps 1h history at ~60 days
-MAX_WORKERS      = 10          # reduced threads
-BATCH_SIZE       = 50
+MAX_WORKERS      = 4           # reduced to avoid rate limits
+BATCH_SIZE       = 20
 
 ROOT        = Path(__file__).parent
 DT          = datetime.today().strftime("%Y%m%d")
@@ -87,12 +87,12 @@ def download_batch(tickers: list[str], period: str = "6mo", interval: str = "1d"
         )
         if raw.empty:
             raise ValueError("empty")
-        # yfinance ≥0.2.31 returns MultiIndex columns (price_type, ticker).
+        # yfinance returns MultiIndex columns as (ticker, price_type).
         # Normalise so we always get a flat (price_type) DataFrame per ticker.
         if isinstance(raw.columns, pd.MultiIndex):
             for t in tickers:
                 try:
-                    df = raw.xs(t, axis=1, level=1).dropna(how="all")
+                    df = raw[t].dropna(how="all")
                     if not df.empty:
                         out[t] = df
                 except KeyError:
@@ -108,18 +108,21 @@ def download_batch(tickers: list[str], period: str = "6mo", interval: str = "1d"
                 except KeyError:
                     pass
     except Exception:
-        # per-ticker fallback
+        # per-ticker fallback with small delay to avoid rate limits
+        import time
         for t in tickers:
             try:
                 df = yf.Ticker(t).history(period=period, interval=interval)
                 if df is not None and not df.empty:
                     out[t] = df
+                time.sleep(0.3)
             except Exception:
                 pass
     return out
 
 
 def download_all(tickers: list[str], period: str = "6mo", interval: str = "1d") -> dict[str, pd.DataFrame]:
+    import time
     batches = [tickers[i: i + BATCH_SIZE] for i in range(0, len(tickers), BATCH_SIZE)]
     result: dict[str, pd.DataFrame] = {}
     total = len(tickers)
@@ -131,6 +134,7 @@ def download_all(tickers: list[str], period: str = "6mo", interval: str = "1d") 
             done += len(futures[fut])
             pct = int(done * 100 / total)
             print(f"  Downloaded {done}/{total} ({pct}%)", end="\r")
+            time.sleep(0.5)  # gentle pacing between batches
     print()
     return result
 
