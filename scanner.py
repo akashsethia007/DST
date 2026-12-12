@@ -118,70 +118,72 @@ def get_universe() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# STEP 2: Batch download OHLCV
+# STEP 2: Batch download OHLCV  (direct Yahoo Finance API — no yfinance auth)
 # ---------------------------------------------------------------------------
-def download_batch(tickers: list[str], period: str = "1y", interval: str = "1d", proxy: dict | None = None) -> dict[str, pd.DataFrame]:
-    """Download OHLCV for a batch; returns {ticker: df}."""
-    out: dict[str, pd.DataFrame] = {}
-    try:
-        raw = yf.download(
-            " ".join(tickers),
-            period=period,
-            interval=interval,
-            group_by="ticker",
-            auto_adjust=True,
-            progress=False,
-            threads=False,
-            proxy=proxy.get("https") if proxy else None,
-        )
-        if raw.empty:
-            raise ValueError("empty")
-        # yfinance returns MultiIndex columns as (ticker, price_type).
-        if isinstance(raw.columns, pd.MultiIndex):
-            for t in tickers:
-                try:
-                    df = raw[t].dropna(how="all")
-                    if not df.empty:
-                        out[t] = df
-                except KeyError:
-                    pass
-        elif len(tickers) == 1:
-            out[tickers[0]] = raw
-        else:
-            for t in tickers:
-                try:
-                    df = raw[t].dropna(how="all")
-                    if not df.empty:
-                        out[t] = df
-                except KeyError:
-                    pass
-    except Exception:
-        # per-ticker fallback with small delay to avoid rate limits
-        for t in tickers:
-            try:
-                df = yf.Ticker(t).history(period=period, interval=interval,
-                                          proxy=proxy.get("https") if proxy else None)
-                if df is not None and not df.empty:
-                    out[t] = df
-                time.sleep(0.3)
-            except Exception:
-                pass
+_YF_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "application/json",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+def _fetch_ticker(ticker: str, period: str = "1y", interval: str = "1d") -> pd.DataFrame | None:
+    """Fetch OHLCV for one ticker directly from Yahoo Finance chart API."""
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+    params = {"range": period, "interval": interval, "includeAdjustedClose": "true"}
+    for attempt in range(3):
+        try:
+            resp = requests.get(url, headers=_YF_HEADERS, params=params, timeout=15)
+            if resp.status_code == 429:
+                time.sleep(5 * (attempt + 1))
+                continue
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            result = data["chart"]["result"]
+            if not result:
+                return None
+            r       = result[0]
+            ts      = r["timestamp"]
+            q       = r["indicators"]["quote"][0]
+            adjclose = r["indicators"].get("adjclose", [{}])[0].get("adjclose", q["close"])
+            df = pd.DataFrame({
+                "Open":   q["open"],
+                "High":   q["high"],
+                "Low":    q["low"],
+                "Close":  adjclose,
+                "Volume": q["volume"],
+            }, index=pd.to_datetime(ts, unit="s", utc=True).tz_convert("Asia/Kolkata"))
+            df.index.name = "Date"
+            df = df.dropna(subset=["Close"])
+            return df if not df.empty else None
+        except Exception:
+            time.sleep(2)
+    return None
+
+
+def download_batch(tickers: list[str], period: str = "1y", interval: str = "1d", proxy=None) -> dict[str, pd.DataFrame]:
+    out = {}
+    for t in tickers:
+        df = _fetch_ticker(t, period, interval)
+        if df is not None:
+            out[t] = df
+        time.sleep(0.2)
     return out
 
 
-def download_all(tickers: list[str], period: str = "1y", interval: str = "1d", proxy: dict | None = None) -> dict[str, pd.DataFrame]:
+def download_all(tickers: list[str], period: str = "1y", interval: str = "1d", proxy=None) -> dict[str, pd.DataFrame]:
     batches = [tickers[i: i + BATCH_SIZE] for i in range(0, len(tickers), BATCH_SIZE)]
     result: dict[str, pd.DataFrame] = {}
     total = len(tickers)
     done = 0
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {pool.submit(download_batch, b, period, interval, proxy): b for b in batches}
+        futures = {pool.submit(download_batch, b, period, interval): b for b in batches}
         for fut in as_completed(futures):
             result.update(fut.result())
             done += len(futures[fut])
             pct = int(done * 100 / total)
             print(f"  Downloaded {done}/{total} ({pct}%)", end="\r")
-            time.sleep(0.5)
     print()
     return result
 
