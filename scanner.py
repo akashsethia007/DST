@@ -1,12 +1,5 @@
 """
 # python d:\Kiro\DST\scanner.py
-Daily NSE 3% Momentum Stock Scanner
-====================================
-Run:  python scanner.py
-Output: results_YYYYMMDD.csv  (top 50 ranked stocks)
-
-Dependencies (already installed):
-    pip install pandas numpy yfinance pandas_ta_classic nselib requests openpyxl
 """
 
 from __future__ import annotations
@@ -44,7 +37,7 @@ BATCH_SIZE       = 50
 
 ROOT        = Path(__file__).parent
 DT          = datetime.today().strftime("%Y%m%d")
-RESULTS_DIR = ROOT / "results" / DT        # dated subfolder e.g. results/20261111/
+RESULTS_DIR = ROOT / "results"
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 OUT_CSV     = RESULTS_DIR / f"scanner_{DT}.csv"
 
@@ -515,7 +508,6 @@ def main():
         print(f"  TOP 5 CANDIDATES      : {', '.join(top5['Symbol'].tolist())}")
     print(f"{'='*60}")
     print(f"\n  Saved: {OUT_CSV}\n")
-    print(f"  Folder: {RESULTS_DIR}\n")
 
 
 def git_sync():

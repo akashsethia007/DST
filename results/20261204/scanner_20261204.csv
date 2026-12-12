@@ -1,2 +1,0 @@
-Rank,Symbol,Price,Change%,VWAP,EMA9,EMA20,EMA50,RSI,RelVol,ATR%,Hist_Prob_3%,Hist_Prob_2%,Hist_Prob_1.5%,Hist_WinRate%,AvgDailyRange%,SampleSize,TechScore,Entry,Target(+3%),StopLoss(-1%),TradeStatus,Reason
-1,CRISIL,3953.0,-0.36,4092.28,3987.58,4115.98,4291.84,28.4,0.62,2.45,6.1,12.6,19.0,39.3,2.76,247,7.6,3953.0,4071.59,3913.47,WATCH,Momentum
