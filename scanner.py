@@ -9,6 +9,8 @@ warnings.filterwarnings("ignore")
 
 import sys
 import logging
+import time
+import requests
 from datetime import datetime, timedelta
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -22,6 +24,52 @@ import yfinance as yf
 # ---------------------------------------------------------------------------
 for _n in ("yfinance", "peewee", "urllib3"):
     logging.getLogger(_n).setLevel(logging.CRITICAL)
+
+# ---------------------------------------------------------------------------
+# PROXY SETUP
+# Fetches a live free HTTPS proxy and injects it into yfinance's session.
+# This masks the real IP from Yahoo Finance.
+# ---------------------------------------------------------------------------
+def _get_free_proxy() -> dict | None:
+    """Fetch a working HTTPS proxy from free proxy list APIs."""
+    sources = [
+        "https://api.proxyscrape.com/v2/?request=getproxies&protocol=http&timeout=5000&country=all&ssl=yes&anonymity=elite",
+        "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
+    ]
+    for url in sources:
+        try:
+            resp = requests.get(url, timeout=10)
+            proxies = [line.strip() for line in resp.text.splitlines() if ":" in line.strip()]
+            for proxy in proxies[:20]:   # test first 20 candidates
+                test_proxy = {"http": f"http://{proxy}", "https": f"http://{proxy}"}
+                try:
+                    r = requests.get("https://query1.finance.yahoo.com/", proxies=test_proxy, timeout=5)
+                    if r.status_code < 500:
+                        print(f"  Using proxy: {proxy}")
+                        return test_proxy
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return None
+
+
+def _apply_proxy_to_yfinance(proxy: dict | None):
+    """Inject proxy into yfinance's underlying requests session."""
+    if proxy is None:
+        print("  WARNING: No working proxy found, using direct connection.")
+        return
+    try:
+        # yfinance 1.x uses a shared session accessible via yf.shared._session
+        import yfinance.shared as _shared
+        if hasattr(_shared, "_session") and _shared._session is not None:
+            _shared._session.proxies.update(proxy)
+        # Also patch via requests session for download()
+        session = requests.Session()
+        session.proxies.update(proxy)
+        yf.shared._session = session
+    except Exception as e:
+        print(f"  WARNING: Could not apply proxy to yfinance session: {e}")
 
 # ---------------------------------------------------------------------------
 # CONFIG
@@ -71,24 +119,23 @@ def get_universe() -> list[str]:
 # ---------------------------------------------------------------------------
 # STEP 2: Batch download OHLCV
 # ---------------------------------------------------------------------------
-def download_batch(tickers: list[str], period: str = "6mo", interval: str = "1d") -> dict[str, pd.DataFrame]:
+def download_batch(tickers: list[str], period: str = "1y", interval: str = "1d", proxy: dict | None = None) -> dict[str, pd.DataFrame]:
     """Download OHLCV for a batch; returns {ticker: df}."""
     out: dict[str, pd.DataFrame] = {}
-    ns_tickers = tickers  # already in .NS format
     try:
         raw = yf.download(
-            " ".join(ns_tickers),
+            " ".join(tickers),
             period=period,
             interval=interval,
             group_by="ticker",
             auto_adjust=True,
             progress=False,
-            threads=True,
+            threads=False,
+            proxy=proxy.get("https") if proxy else None,
         )
         if raw.empty:
             raise ValueError("empty")
         # yfinance returns MultiIndex columns as (ticker, price_type).
-        # Normalise so we always get a flat (price_type) DataFrame per ticker.
         if isinstance(raw.columns, pd.MultiIndex):
             for t in tickers:
                 try:
@@ -109,10 +156,10 @@ def download_batch(tickers: list[str], period: str = "6mo", interval: str = "1d"
                     pass
     except Exception:
         # per-ticker fallback with small delay to avoid rate limits
-        import time
         for t in tickers:
             try:
-                df = yf.Ticker(t).history(period=period, interval=interval)
+                df = yf.Ticker(t).history(period=period, interval=interval,
+                                          proxy=proxy.get("https") if proxy else None)
                 if df is not None and not df.empty:
                     out[t] = df
                 time.sleep(0.3)
@@ -121,20 +168,19 @@ def download_batch(tickers: list[str], period: str = "6mo", interval: str = "1d"
     return out
 
 
-def download_all(tickers: list[str], period: str = "6mo", interval: str = "1d") -> dict[str, pd.DataFrame]:
-    import time
+def download_all(tickers: list[str], period: str = "1y", interval: str = "1d", proxy: dict | None = None) -> dict[str, pd.DataFrame]:
     batches = [tickers[i: i + BATCH_SIZE] for i in range(0, len(tickers), BATCH_SIZE)]
     result: dict[str, pd.DataFrame] = {}
     total = len(tickers)
     done = 0
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {pool.submit(download_batch, b, period, interval): b for b in batches}
+        futures = {pool.submit(download_batch, b, period, interval, proxy): b for b in batches}
         for fut in as_completed(futures):
             result.update(fut.result())
             done += len(futures[fut])
             pct = int(done * 100 / total)
             print(f"  Downloaded {done}/{total} ({pct}%)", end="\r")
-            time.sleep(0.5)  # gentle pacing between batches
+            time.sleep(0.5)
     print()
     return result
 
@@ -423,12 +469,17 @@ def main():
     print(f"  Date: {datetime.today().strftime('%d-%b-%Y %H:%M')}")
     print(f"{'='*60}\n")
 
+    # Route all Yahoo Finance calls through a proxy to avoid IP rate limits
+    print("Finding proxy...")
+    proxy = _get_free_proxy()
+    _apply_proxy_to_yfinance(proxy)
+
     # 1. Universe
     tickers = get_universe()
 
     # 2. Download daily OHLCV — 1yr only
     print("\nDownloading 1yr daily data...")
-    hist_data = download_all(tickers, period="1y", interval="1d")
+    hist_data = download_all(tickers, period="1y", interval="1d", proxy=proxy)
     print(f"  Got data for {len(hist_data)} stocks")
 
     # 3. Compute indicators + probabilities + score
