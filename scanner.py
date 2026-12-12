@@ -87,9 +87,18 @@ def download_batch(tickers: list[str], period: str = "6mo", interval: str = "1d"
         )
         if raw.empty:
             raise ValueError("empty")
-        if len(tickers) == 1:
-            if not raw.empty:
-                out[tickers[0]] = raw
+        # yfinance ≥0.2.31 returns MultiIndex columns (price_type, ticker).
+        # Normalise so we always get a flat (price_type) DataFrame per ticker.
+        if isinstance(raw.columns, pd.MultiIndex):
+            for t in tickers:
+                try:
+                    df = raw.xs(t, axis=1, level=1).dropna(how="all")
+                    if not df.empty:
+                        out[t] = df
+                except KeyError:
+                    pass
+        elif len(tickers) == 1:
+            out[tickers[0]] = raw
         else:
             for t in tickers:
                 try:
