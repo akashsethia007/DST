@@ -1,5 +1,6 @@
 """
 # python d:\Kiro\DST\scanner.py
+# python -c "import yfinance as yf; df = yf.Ticker('RELIANCE.NS').history(period='2d'); print('OK:', len(df), 'rows') if not df.empty else print('Still blocked')"
 """
 
 from __future__ import annotations
